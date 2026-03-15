@@ -2,15 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>Battle Zone Royale</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
-body{background:#111;display:flex;justify-content:center;align-items:center;height:100vh;overflow:hidden;font-family:'Segoe UI',Arial,sans-serif;color:#fff;user-select:none}
-canvas{display:block;cursor:crosshair}
+body{background:#111;display:flex;justify-content:center;align-items:center;height:100vh;overflow:hidden;font-family:'Segoe UI',Arial,sans-serif;color:#fff;user-select:none;touch-action:none}
+canvas{display:block;cursor:crosshair;touch-action:none}
 #overlay{position:absolute;top:0;left:0;right:0;bottom:0;display:flex;justify-content:center;align-items:center;pointer-events:none}
-#menu,#victory,#death{text-align:center;pointer-events:auto;display:none;background:rgba(0,0,0,0.85);padding:50px 60px;border-radius:16px;border:2px solid #444}
-#menu h1{font-size:52px;background:linear-gradient(135deg,#ff0,#f80,#f44);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:6px;letter-spacing:3px}
+#menu,#victory,#death{text-align:center;pointer-events:auto;display:none;background:rgba(0,0,0,0.85);padding:clamp(20px,4vw,50px) clamp(24px,5vw,60px);border-radius:16px;border:2px solid #444;max-width:95vw}
+#menu h1{font-size:clamp(28px,7vw,52px);background:linear-gradient(135deg,#ff0,#f80,#f44);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:6px;letter-spacing:3px}
 #menu .sub{font-size:16px;color:#aaa;margin-bottom:8px}
 #menu .controls{font-size:13px;color:#666;margin-bottom:24px;line-height:1.8}
 #victory h1{font-size:48px;color:#ff0;text-shadow:0 0 30px #ff0,0 0 60px #f80;margin-bottom:8px}
@@ -90,9 +90,11 @@ const WEAPONS = {
 const RARITY_COLORS = {common:'#bbb', uncommon:'#0f0', rare:'#00f', epic:'#a0f', legendary:'#fa0'};
 
 // ---- INPUT ----
+const isMobile = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
 document.addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; if(['tab'].includes(e.key.toLowerCase())) e.preventDefault(); });
 document.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
 canvas.addEventListener('mousemove', e => {
+  if (isMobile) return;
   const r = canvas.getBoundingClientRect();
   mouse.x = (e.clientX - r.left) * (CW / r.width);
   mouse.y = (e.clientY - r.top) * (CH / r.height);
@@ -100,6 +102,138 @@ canvas.addEventListener('mousemove', e => {
 canvas.addEventListener('mousedown', e => { if(e.button===0) keys['mouse'] = true; });
 canvas.addEventListener('mouseup', e => { if(e.button===0) keys['mouse'] = false; });
 canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+// ---- MOBILE TOUCH CONTROLS ----
+// Left joystick = move, Right joystick = aim+shoot
+// Action buttons on right side
+const touch = {
+  moveId: null, aimId: null,
+  moveStartX: 0, moveStartY: 0, moveDX: 0, moveDY: 0,
+  aimStartX: 0, aimStartY: 0, aimDX: 0, aimDY: 0, aiming: false,
+  joyRadius: 60, joyDeadzone: 8,
+  buttons: [], activeButtons: new Set(),
+};
+
+// Define mobile action buttons
+function initMobileButtons() {
+  if (!isMobile) return;
+  const bw = 52, bh = 44, gap = 6;
+  const rx = CW - bw - 10; // right side
+  const by = CH - 190; // above inventory
+  touch.buttons = [
+    {id:'build',  label:'BUILD',   key:'q', x:rx,       y:by,         w:bw, h:bh, color:'#a85', active:false},
+    {id:'reload', label:'RELOAD',  key:'r', x:rx-bw-gap,y:by,         w:bw, h:bh, color:'#ff0', active:false},
+    {id:'pickup', label:'PICK\nUP',key:'e', x:rx,       y:by-bh-gap,  w:bw, h:bh, color:'#0f0', active:false},
+    {id:'harvest',label:'FARM',    key:'f', x:rx-bw-gap,y:by-bh-gap,  w:bw, h:bh, color:'#f80', active:false},
+    {id:'map',    label:'MAP',     key:'tab',x:rx,      y:by-2*(bh+gap),w:bw,h:bh, color:'#aaf', active:false},
+  ];
+  // Weapon slot buttons along bottom-left
+  for (let i = 0; i < 5; i++) {
+    touch.buttons.push({
+      id:'slot'+i, label:String(i+1), key:String(i+1),
+      x: 10 + i*(42+4), y: CH-48, w:42, h:40,
+      color:'#888', active:false, isSlot:true
+    });
+  }
+}
+
+function getTouchPos(t) {
+  const r = canvas.getBoundingClientRect();
+  return {
+    x: (t.clientX - r.left) * (CW / r.width),
+    y: (t.clientY - r.top) * (CH / r.height)
+  };
+}
+
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    const p = getTouchPos(t);
+
+    // Check action buttons first
+    let hitBtn = false;
+    for (const btn of touch.buttons) {
+      if (p.x >= btn.x && p.x <= btn.x+btn.w && p.y >= btn.y && p.y <= btn.y+btn.h) {
+        btn.active = true;
+        touch.activeButtons.add(t.identifier);
+        keys[btn.key] = true;
+        // For single-press keys, release next frame
+        if (['q','e','tab'].includes(btn.key)) {
+          setTimeout(() => { keys[btn.key] = false; btn.active = false; }, 100);
+        }
+        hitBtn = true;
+        break;
+      }
+    }
+    if (hitBtn) continue;
+
+    // Left half = movement joystick
+    if (p.x < CW * 0.4 && touch.moveId === null) {
+      touch.moveId = t.identifier;
+      touch.moveStartX = p.x;
+      touch.moveStartY = p.y;
+      touch.moveDX = 0;
+      touch.moveDY = 0;
+    }
+    // Right half = aim joystick (auto-shoots while aiming)
+    else if (p.x >= CW * 0.35 && touch.aimId === null) {
+      touch.aimId = t.identifier;
+      touch.aimStartX = p.x;
+      touch.aimStartY = p.y;
+      touch.aimDX = 0;
+      touch.aimDY = 0;
+      touch.aiming = true;
+      keys['mouse'] = true;
+    }
+  }
+}, {passive:false});
+
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    const p = getTouchPos(t);
+    if (t.identifier === touch.moveId) {
+      touch.moveDX = p.x - touch.moveStartX;
+      touch.moveDY = p.y - touch.moveStartY;
+    }
+    if (t.identifier === touch.aimId) {
+      touch.aimDX = p.x - touch.aimStartX;
+      touch.aimDY = p.y - touch.aimStartY;
+    }
+  }
+}, {passive:false});
+
+canvas.addEventListener('touchend', e => {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    if (t.identifier === touch.moveId) {
+      touch.moveId = null;
+      touch.moveDX = 0; touch.moveDY = 0;
+    }
+    if (t.identifier === touch.aimId) {
+      touch.aimId = null;
+      touch.aimDX = 0; touch.aimDY = 0;
+      touch.aiming = false;
+      keys['mouse'] = false;
+    }
+    // Release button keys
+    if (touch.activeButtons.has(t.identifier)) {
+      touch.activeButtons.delete(t.identifier);
+      for (const btn of touch.buttons) {
+        if (btn.active) {
+          if (!['q','e','tab'].includes(btn.key)) keys[btn.key] = false;
+          btn.active = false;
+        }
+      }
+    }
+  }
+}, {passive:false});
+canvas.addEventListener('touchcancel', e => {
+  touch.moveId=null; touch.aimId=null; touch.moveDX=0; touch.moveDY=0;
+  touch.aimDX=0; touch.aimDY=0; touch.aiming=false;
+  keys['mouse']=false;
+  for(const btn of touch.buttons) { btn.active=false; keys[btn.key]=false; }
+}, {passive:false});
 
 // ---- UI BUTTONS ----
 document.getElementById('start-btn').onclick = startGame;
@@ -185,6 +319,7 @@ function startGame() {
   eliminations = 0;
   startTime = Date.now();
   generateWorld();
+  initMobileButtons();
   bullets = []; loot = []; builds = []; particles = [];
 
   player = createPlayer(WORLD/2 + (Math.random()-0.5)*400, WORLD/2 + (Math.random()-0.5)*400);
@@ -212,6 +347,22 @@ function startGame() {
     moving: false,
     targetX: WORLD/2, targetY: WORLD/2,
   };
+}
+
+// Resize canvas to fill screen
+function resizeCanvas() {
+  canvas.style.width = window.innerWidth + 'px';
+  canvas.style.height = window.innerHeight + 'px';
+}
+resizeCanvas();
+window.addEventListener('resize', resizeCanvas);
+
+// Update controls text for mobile
+if (isMobile) {
+  document.querySelector('#menu .controls').innerHTML =
+    'Left Stick: Move &bull; Right Stick: Aim & Shoot<br>' +
+    'Tap weapon slots 1-5 to switch &bull; BUILD to place walls<br>' +
+    'FARM to harvest &bull; PICK UP for loot/chests &bull; MAP to toggle map';
 }
 
 // Show menu
@@ -603,6 +754,14 @@ function update() {
   if (keys['s']||keys['arrowdown']) dy++;
   if (keys['a']||keys['arrowleft']) dx--;
   if (keys['d']||keys['arrowright']) dx++;
+  // Mobile left joystick movement
+  if (isMobile && touch.moveId !== null) {
+    const mag = Math.hypot(touch.moveDX, touch.moveDY);
+    if (mag > touch.joyDeadzone) {
+      dx += touch.moveDX / mag;
+      dy += touch.moveDY / mag;
+    }
+  }
   if (dx||dy) {
     const len = Math.hypot(dx,dy);
     let nx = player.x + (dx/len)*player.speed;
@@ -624,10 +783,21 @@ function update() {
   camera.x = player.x - CW/2;
   camera.y = player.y - CH/2;
 
-  // Mouse world pos
-  const mw = screenToWorld(mouse.x, mouse.y);
-  mouse.wx = mw.x; mouse.wy = mw.y;
-  player.angle = Math.atan2(mouse.wy - player.y, mouse.wx - player.x);
+  // Mouse / Aim world pos
+  if (isMobile && touch.aiming) {
+    const aimMag = Math.hypot(touch.aimDX, touch.aimDY);
+    if (aimMag > touch.joyDeadzone) {
+      player.angle = Math.atan2(touch.aimDY, touch.aimDX);
+    }
+    mouse.wx = player.x + Math.cos(player.angle)*200;
+    mouse.wy = player.y + Math.sin(player.angle)*200;
+    mouse.x = mouse.wx - camera.x;
+    mouse.y = mouse.wy - camera.y;
+  } else {
+    const mw = screenToWorld(mouse.x, mouse.y);
+    mouse.wx = mw.x; mouse.wy = mw.y;
+    player.angle = Math.atan2(mouse.wy - player.y, mouse.wx - player.x);
+  }
 
   // Check if in bush
   player.inBush = false;
@@ -1295,10 +1465,131 @@ function draw() {
   }
 }
 
+// ---- DRAW MOBILE CONTROLS ----
+function drawMobileControls() {
+  if (!isMobile || state !== 'playing') return;
+
+  // Left joystick (movement)
+  const ljx = touch.moveId !== null ? touch.moveStartX : 120;
+  const ljy = touch.moveId !== null ? touch.moveStartY : CH - 160;
+  const jr = touch.joyRadius;
+
+  // Outer ring
+  ctx.globalAlpha = 0.25;
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(ljx, ljy, jr, 0, Math.PI*2);
+  ctx.fill();
+  ctx.globalAlpha = 0.5;
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(ljx, ljy, jr, 0, Math.PI*2);
+  ctx.stroke();
+
+  // Inner thumb
+  let thumbX = ljx, thumbY = ljy;
+  if (touch.moveId !== null) {
+    const mag = Math.min(Math.hypot(touch.moveDX, touch.moveDY), jr);
+    const ang = Math.atan2(touch.moveDY, touch.moveDX);
+    thumbX = ljx + Math.cos(ang) * mag;
+    thumbY = ljy + Math.sin(ang) * mag;
+  }
+  ctx.globalAlpha = 0.6;
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(thumbX, thumbY, 22, 0, Math.PI*2);
+  ctx.fill();
+
+  // Right joystick (aim) - show a crosshair-style circle
+  const rjx = touch.aimId !== null ? touch.aimStartX : CW - 140;
+  const rjy = touch.aimId !== null ? touch.aimStartY : CH - 220;
+
+  ctx.globalAlpha = 0.2;
+  ctx.fillStyle = '#f44';
+  ctx.beginPath();
+  ctx.arc(rjx, rjy, jr, 0, Math.PI*2);
+  ctx.fill();
+  ctx.globalAlpha = 0.5;
+  ctx.strokeStyle = '#f44';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(rjx, rjy, jr, 0, Math.PI*2);
+  ctx.stroke();
+
+  // Aim thumb
+  let aimThumbX = rjx, aimThumbY = rjy;
+  if (touch.aimId !== null) {
+    const mag = Math.min(Math.hypot(touch.aimDX, touch.aimDY), jr);
+    const ang = Math.atan2(touch.aimDY, touch.aimDX);
+    aimThumbX = rjx + Math.cos(ang) * mag;
+    aimThumbY = rjy + Math.sin(ang) * mag;
+  }
+  ctx.globalAlpha = 0.6;
+  ctx.fillStyle = '#f44';
+  ctx.beginPath();
+  ctx.arc(aimThumbX, aimThumbY, 20, 0, Math.PI*2);
+  ctx.fill();
+  // Crosshair on aim thumb
+  ctx.strokeStyle='#fff';
+  ctx.lineWidth=2;
+  ctx.beginPath();
+  ctx.moveTo(aimThumbX-8,aimThumbY);ctx.lineTo(aimThumbX+8,aimThumbY);
+  ctx.moveTo(aimThumbX,aimThumbY-8);ctx.lineTo(aimThumbX,aimThumbY+8);
+  ctx.stroke();
+
+  // Labels
+  ctx.globalAlpha = 0.4;
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 10px monospace';
+  ctx.textAlign = 'center';
+  if (touch.moveId === null) ctx.fillText('MOVE', 120, CH-160+jr+16);
+  if (touch.aimId === null) ctx.fillText('AIM & SHOOT', CW-140, CH-220+jr+16);
+
+  // Action buttons
+  for (const btn of touch.buttons) {
+    ctx.globalAlpha = btn.active ? 0.7 : 0.35;
+    ctx.fillStyle = btn.color;
+    ctx.beginPath();
+    ctx.roundRect(btn.x, btn.y, btn.w, btn.h, 8);
+    ctx.fill();
+    ctx.strokeStyle = btn.active ? '#fff' : 'rgba(255,255,255,0.4)';
+    ctx.lineWidth = btn.active ? 2 : 1;
+    ctx.beginPath();
+    ctx.roundRect(btn.x, btn.y, btn.w, btn.h, 8);
+    ctx.stroke();
+
+    // Label
+    ctx.globalAlpha = btn.active ? 1 : 0.7;
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    const lines = btn.label.split('\n');
+    const lineH = 12;
+    const startY = btn.y + btn.h/2 - (lines.length-1)*lineH/2 + 4;
+    for (let li=0; li<lines.length; li++) {
+      ctx.fillText(lines[li], btn.x+btn.w/2, startY+li*lineH);
+    }
+
+    // Highlight active weapon slot
+    if (btn.isSlot && player && player.activeSlot === parseInt(btn.label)-1) {
+      ctx.globalAlpha = 0.6;
+      ctx.strokeStyle = '#ff0';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(btn.x-1, btn.y-1, btn.w+2, btn.h+2, 9);
+      ctx.stroke();
+    }
+  }
+
+  ctx.globalAlpha = 1;
+}
+
 // ---- GAME LOOP ----
 function loop() {
   update();
   draw();
+  drawMobileControls();
   requestAnimationFrame(loop);
 }
 loop();
